@@ -3,7 +3,7 @@
 #include <string>
 #include <variant>
 
-namespace psi::json {
+namespace psi::xlsx {
 
 /**
  * @brief 
@@ -74,9 +74,9 @@ std::ostream &operator<<(std::ostream &os, const JString &value);
 /**
  * @brief 
  * 
- * @tparam lass 
+ * @tparam class 
  */
 template <class>
 inline constexpr bool always_false_v = false;
 
-} // namespace psi::json
+} // namespace psi::xlsx
