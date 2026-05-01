@@ -1,25 +1,30 @@
-#ifdef _WIN32
-#define _CRTDBG_MAP_ALLOC
-#include <crtdbg.h>
-#include <stdlib.h>
-#endif
+#include "psi/test/psi_test.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
+#include <iostream>
+#include <sstream>
 
-using namespace ::testing;
+#define LOG_INFO_STATIC(x)                                                                                             \
+    do {                                                                                                               \
+        std::ostringstream os;                                                                                         \
+        os << x;                                                                                                       \
+        std::cout << os.str() << std::endl;                                                                            \
+    } while (0)
 
-int main(int argc, char **argv)
+int main(int argc, char *argv[])
 {
-    auto runTests = [&]() {
-        InitGoogleTest(&argc, argv);
-        RUN_ALL_TESTS();
-    };
+    LOG_INFO_STATIC("Start tests main");
 
-    runTests();
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-container"
+    auto args = std::span<char *> {argv, static_cast<size_t>(argc)};
+#pragma clang diagnostic pop
+    auto opts = psi::test::TestLib::parse_args(args);
 
-#ifdef _WIN32
-    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_DEBUG);
-    _CrtDumpMemoryLeaks();
-#endif
+    psi::test::TestLib::init();
+    int result = psi::test::TestLib::run(opts.filter);
+
+    psi::test::TestLib::destroy();
+    LOG_INFO_STATIC("Exit tests main");
+
+    return result;
 }
