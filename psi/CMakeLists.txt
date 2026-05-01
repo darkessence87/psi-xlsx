@@ -15,8 +15,6 @@ target_include_directories(${target_lib}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(${target_lib} psi-zip psi-tools)
-
 psi_config_target(${target_lib})
 
 set(TEST_SRC
