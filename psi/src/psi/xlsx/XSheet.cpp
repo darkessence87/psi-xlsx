@@ -191,7 +191,12 @@ XCell *XSheet::cellFor(uint32_t row, uint32_t column)
     if (row >= MAX_ROWS || column >= MAX_COLUMNS) {
         return nullptr;
     }
-    return &m_cells[{row, column}];
+    const Place place {row, column};
+    // cells mostly come in order, row by row: behind the last one no search is needed
+    if (m_cells.empty() || m_cells.rbegin()->first < place) {
+        return &m_cells.emplace_hint(m_cells.end(), place, XCell {})->second;
+    }
+    return &m_cells[place];
 }
 
 bool XSheet::set(uint32_t row, uint32_t column, XValue value)

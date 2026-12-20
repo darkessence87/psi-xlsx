@@ -366,7 +366,9 @@ private:
                 }
                 const std::string formula = std::move(cell.formula);
                 sheet.set(cellRow, column, std::move(cell.value));
-                sheet.setFormula(cellRow, column, formula);
+                if (!formula.empty()) {
+                    sheet.setFormula(cellRow, column, formula);
+                }
             });
         });
         if (!good) {
