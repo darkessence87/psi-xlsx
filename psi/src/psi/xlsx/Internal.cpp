@@ -220,6 +220,84 @@ std::string escapeText(std::string_view text)
     return out;
 }
 
+/// The number of bytes of the character at @p p in well-formed UTF-8 that xml may hold; 0 if
+/// there is none. @p p is not ASCII.
+static size_t utf8Length(const char *p, const char *end) noexcept
+{
+    const auto byte = [p](size_t i) { return static_cast<unsigned char>(p[i]); };
+    const auto follows = [&](size_t i) { return (byte(i) & 0xC0u) == 0x80u; };
+    const unsigned c = byte(0);
+    const auto left = static_cast<size_t>(end - p);
+    if (c < 0xC2) {
+        return 0; // a byte that only follows, or an overlong form
+    }
+    if (c < 0xE0) {
+        return left >= 2 && follows(1) ? 2 : 0;
+    }
+    if (c < 0xF0) {
+        if (left < 3 || !follows(1) || !follows(2)) {
+            return 0;
+        }
+        if ((c == 0xE0 && byte(1) < 0xA0) || (c == 0xED && byte(1) >= 0xA0)) {
+            return 0; // overlong; surrogates
+        }
+        if (c == 0xEF && byte(1) == 0xBF && byte(2) >= 0xBE) {
+            return 0; // U+FFFE, U+FFFF
+        }
+        return 3;
+    }
+    if (c < 0xF5) {
+        if (left < 4 || !follows(1) || !follows(2) || !follows(3)) {
+            return 0;
+        }
+        if ((c == 0xF0 && byte(1) < 0x90) || (c == 0xF4 && byte(1) >= 0x90)) {
+            return 0; // overlong; above U+10FFFF
+        }
+        return 4;
+    }
+    return 0;
+}
+
+void appendXml(std::string &out, std::string_view text)
+{
+    const char *at = text.data();
+    const char *const end = at + text.size();
+    const char *plain = at; // start of the run that is copied as it is
+    while (at != end) {
+        const auto c = static_cast<unsigned char>(*at);
+        if (c >= 0x20 && c < 0x80 && c != '&' && c != '<' && c != '>') {
+            ++at;
+            continue;
+        }
+        const char *replacement = nullptr;
+        size_t length = 1;
+        if (c == '&') {
+            replacement = "&amp;";
+        } else if (c == '<') {
+            replacement = "&lt;";
+        } else if (c == '>') {
+            replacement = "&gt;";
+        } else if (c == '\r') {
+            replacement = "&#13;";
+        } else if (c < 0x20) {
+            replacement = c == '\n' || c == '\t' ? nullptr : "\xEF\xBF\xBD";
+        } else {
+            length = utf8Length(at, end);
+            if (length == 0) {
+                replacement = "\xEF\xBF\xBD";
+                length = 1;
+            }
+        }
+        if (replacement != nullptr) {
+            out.append(plain, static_cast<size_t>(at - plain));
+            out.append(replacement);
+            plain = at + length;
+        }
+        at += length;
+    }
+    out.append(plain, static_cast<size_t>(end - plain));
+}
+
 std::string unescapeText(std::string_view text)
 {
     if (text.find("_x") == std::string_view::npos) {

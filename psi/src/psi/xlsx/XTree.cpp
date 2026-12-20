@@ -1,5 +1,6 @@
 #include "psi/xlsx/XTree.h"
 
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <unordered_map>
@@ -8,6 +9,8 @@
 #include "psi/zip/ZipParser.h"
 
 #include "Internal.h"
+
+#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 
 namespace psi::xlsx {
 
@@ -20,9 +23,48 @@ constexpr const char *NS_CONTENT_TYPES = "http://schemas.openxmlformats.org/pack
 constexpr const char *TYPE_PREFIX = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
 
 // The cell formats of styles.xml below, by their number.
-constexpr const char *STYLE_DATE = "1";
-constexpr const char *STYLE_DATE_TIME = "2";
-constexpr const char *STYLE_TIME = "3";
+constexpr char STYLE_DATE = '1';
+constexpr char STYLE_DATE_TIME = '2';
+constexpr char STYLE_TIME = '3';
+
+constexpr const char *DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+
+void appendNumber(std::string &out, size_t value)
+{
+    char buffer[24];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    out.append(buffer, result.ptr);
+}
+
+/// The name of a cell: "A1", "AB12".
+void appendRef(std::string &out, uint32_t row, uint32_t column)
+{
+    char letters[8];
+    size_t count = 0;
+    for (uint32_t n = column + 1; n > 0; n = (n - 1) / 26) {
+        letters[count++] = static_cast<char>('A' + (n - 1) % 26);
+    }
+    while (count > 0) {
+        out.push_back(letters[--count]);
+    }
+    appendNumber(out, size_t(row) + 1);
+}
+
+/// <name>text</name>, or <name/> for no text.
+void appendElement(std::string &out, const char *name, std::string_view text)
+{
+    out.push_back('<');
+    out.append(name);
+    if (text.empty()) {
+        out.append("/>");
+        return;
+    }
+    out.push_back('>');
+    detail::appendXml(out, text);
+    out.append("</");
+    out.append(name);
+    out.push_back('>');
+}
 
 /// The least a program needs to show the cells: one font, the two fills and the border that must
 /// be there, and four cell formats - plain, date (format 14), date with time (22), time (21).
@@ -56,22 +98,38 @@ public:
         return itr->second;
     }
 
+    // The parts with the cells are written as text at once: a tree of them first would take most
+    // of the time of writing a workbook.
     std::string toXml() const
     {
-        xml::XTree tree("sst");
-        xml::XNode &root = *tree.root();
-        root.setAttribute("xmlns", NS_MAIN);
-        root.setAttribute("count", std::to_string(m_uses));
-        root.setAttribute("uniqueCount", std::to_string(m_texts.size()));
+        std::string out;
+        size_t size = 200;
         for (const std::string *text : m_texts) {
-            xml::XNode &t = root.addChild("si").addChild("t");
-            // without this a reader may drop the spaces at the ends
-            if (!text->empty() && (text->front() <= ' ' || text->back() <= ' ')) {
-                t.setAttribute("xml:space", "preserve");
-            }
-            t.setText(detail::escapeText(*text));
+            size += text->size() + 20;
         }
-        return tree.toString();
+        out.reserve(size);
+        out.append(DECLARATION);
+        out.append("<sst xmlns=\"").append(NS_MAIN).append("\" count=\"");
+        appendNumber(out, m_uses);
+        out.append("\" uniqueCount=\"");
+        appendNumber(out, m_texts.size());
+        if (m_texts.empty()) {
+            out.append("\"/>");
+            return out;
+        }
+        out.append("\">");
+        for (const std::string *text : m_texts) {
+            if (text->empty()) {
+                out.append("<si><t/></si>");
+                continue;
+            }
+            // without xml:space a reader may drop the spaces at the ends
+            out.append(text->front() <= ' ' || text->back() <= ' ' ? "<si><t xml:space=\"preserve\">" : "<si><t>");
+            detail::appendXml(out, detail::escapeText(*text));
+            out.append("</t></si>");
+        }
+        out.append("</sst>");
+        return out;
     }
 
 private:
@@ -83,80 +141,120 @@ private:
 /// @param hasFormulas set if a cell has a formula
 std::string sheetXml(const XSheet &sheet, SharedStrings &strings, bool &hasFormulas)
 {
-    xml::XTree tree("worksheet");
-    xml::XNode &root = *tree.root();
-    root.setAttribute("xmlns", NS_MAIN);
-
+    std::string out;
+    out.reserve(300 + sheet.cells().size() * 40);
+    out.append(DECLARATION);
+    out.append("<worksheet xmlns=\"").append(NS_MAIN).append("\"><dimension ref=\"A1");
     const uint32_t rows = sheet.rowCount();
     const uint32_t columns = sheet.columnCount();
-    root.addChild("dimension").setAttribute("ref", rows == 0 ? "A1" : "A1:" + XSheet::toRef(rows - 1, columns - 1));
+    if (rows != 0) {
+        out.push_back(':');
+        appendRef(out, rows - 1, columns - 1);
+    }
+    out.append("\"/>");
 
-    xml::XNode &data = root.addChild("sheetData");
-    xml::XNode *row = nullptr;
+    out.append(sheet.cells().empty() ? "<sheetData/>" : "<sheetData>");
+    bool inRow = false;
     uint32_t rowNumber = 0;
     for (const auto &[place, cell] : sheet.cells()) {
-        if (row == nullptr || place.first != rowNumber) {
+        if (!inRow || place.first != rowNumber) {
+            if (inRow) {
+                out.append("</row>");
+            }
+            inRow = true;
             rowNumber = place.first;
-            row = &data.addChild("row");
-            row->setAttribute("r", std::to_string(rowNumber + 1));
+            out.append("<row r=\"");
+            appendNumber(out, size_t(rowNumber) + 1);
+            out.append("\">");
         }
-        xml::XNode &c = row->addChild("c");
-        c.setAttribute("r", XSheet::toRef(place.first, place.second));
+        out.append("<c r=\"");
+        appendRef(out, place.first, place.second);
+        out.push_back('"');
         if (!cell.formula.empty()) {
             hasFormulas = true;
         }
 
-        // the attributes first (s, then t), the formula before the value
+        // the type or the format of the cell, and its value as it is stored
+        const char *type = nullptr;
+        char style = 0;
         std::string value;
         if (const auto *text = std::get_if<XString>(&cell.value)) {
             if (cell.formula.empty()) {
-                c.setAttribute("t", "s");
-                value = std::to_string(strings.add(*text));
+                type = "s";
+                appendNumber(value, strings.add(*text));
             } else {
-                c.setAttribute("t", "str"); // the result of a formula is kept in the cell itself
+                type = "str"; // the result of a formula is kept in the cell itself
                 value = detail::escapeText(*text);
             }
         } else if (const auto *number = std::get_if<XNumber>(&cell.value)) {
             if (std::isfinite(*number)) {
                 value = detail::formatNumber(*number);
             } else {
-                c.setAttribute("t", "e");
+                type = "e";
                 value = "#NUM!";
             }
         } else if (const auto *flag = std::get_if<bool>(&cell.value)) {
-            c.setAttribute("t", "b");
+            type = "b";
             value = *flag ? "1" : "0";
         } else if (const auto *date = std::get_if<XDate>(&cell.value)) {
             if (std::isfinite(date->serial)) {
-                const bool whole = date->serial == std::floor(date->serial);
-                c.setAttribute("s", date->serial >= 0 && date->serial < 1 ? STYLE_TIME : whole ? STYLE_DATE : STYLE_DATE_TIME);
+                const bool whole = !(date->serial < std::floor(date->serial)) && !(date->serial > std::floor(date->serial));
+                style = date->serial >= 0 && date->serial < 1 ? STYLE_TIME : whole ? STYLE_DATE : STYLE_DATE_TIME;
                 value = detail::formatNumber(date->serial);
             } else {
-                c.setAttribute("t", "e");
+                type = "e";
                 value = "#NUM!";
             }
         } else if (const auto *error = std::get_if<XError>(&cell.value)) {
-            c.setAttribute("t", "e");
+            type = "e";
             value = error->code;
         }
+        if (style != 0) {
+            out.append(" s=\"");
+            out.push_back(style);
+            out.push_back('"');
+        }
+        if (type != nullptr) {
+            out.append(" t=\"").append(type).push_back('"');
+        }
+
+        // the formula before the value
+        const bool hasValue = !std::holds_alternative<XNull>(cell.value);
+        if (cell.formula.empty() && !hasValue) {
+            out.append("/>");
+            continue;
+        }
+        out.push_back('>');
         if (!cell.formula.empty()) {
-            c.addChild("f").setText(cell.formula);
+            appendElement(out, "f", cell.formula);
         }
-        if (!std::holds_alternative<XNull>(cell.value)) {
-            c.addChild("v").setText(value);
+        if (hasValue) {
+            appendElement(out, "v", value);
         }
+        out.append("</c>");
+    }
+    if (inRow) {
+        out.append("</row>");
+    }
+    if (!sheet.cells().empty()) {
+        out.append("</sheetData>");
     }
 
     if (!sheet.merges().empty()) {
-        xml::XNode &merges = root.addChild("mergeCells");
-        merges.setAttribute("count", std::to_string(sheet.merges().size()));
+        out.append("<mergeCells count=\"");
+        appendNumber(out, sheet.merges().size());
+        out.append("\">");
         for (const auto &merge : sheet.merges()) {
-            merges.addChild("mergeCell")
-                .setAttribute("ref", XSheet::toRef(merge.firstRow, merge.firstColumn) + ":"
-                                         + XSheet::toRef(merge.lastRow, merge.lastColumn));
+            out.append("<mergeCell ref=\"");
+            appendRef(out, merge.firstRow, merge.firstColumn);
+            out.push_back(':');
+            appendRef(out, merge.lastRow, merge.lastColumn);
+            out.append("\"/>");
         }
+        out.append("</mergeCells>");
     }
-    return tree.toString();
+    out.append("</worksheet>");
+    return out;
 }
 
 void addRelationship(xml::XNode &root, size_t id, const std::string &type, const std::string &target)

@@ -20,6 +20,13 @@ bool parseNumber(std::string_view text, double &value);
  */
 std::string escapeText(std::string_view text);
 
+/**
+ * @brief Append @p text as the content of an xml element, the way psi-xml writes it: & < > and a
+ * carriage return as references, what xml cannot hold (other control characters, bytes that are
+ * not UTF-8) as U+FFFD.
+ */
+void appendXml(std::string &out, std::string_view text);
+
 /// The opposite of escapeText().
 std::string unescapeText(std::string_view text);
 

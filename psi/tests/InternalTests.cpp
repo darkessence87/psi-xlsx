@@ -4,6 +4,7 @@
 
 #include "Internal.h"
 #include "psi/xlsx/XSheet.h"
+#include "psi/xml/XNode.h"
 
 #include <limits>
 #include <string>
@@ -211,5 +212,42 @@ TEST(XlsxInternalTests, a_cell_has_a_name_and_a_place)
         const uint32_t r = (c * 7919u) % XSheet::MAX_ROWS;
         ASSERT_TRUE(XSheet::fromRef(XSheet::toRef(r, c), row, column));
         ASSERT_TRUE(row == r && column == c) << XSheet::toRef(r, c);
+    }
+}
+
+TEST(XlsxInternalTests, text_is_put_into_xml_the_same_way_psi_xml_does)
+{
+    // the sheets are written as text at once; what a tree of psi-xml would give is the measure
+    const auto viaTree = [](const std::string &text) {
+        psi::xml::XNode node("t");
+        node.setText(text);
+        const std::string whole = node.toString();
+        return whole == "<t/>" ? std::string() : whole.substr(3, whole.size() - 7);
+    };
+    const auto direct = [](const std::string &text) {
+        std::string out = "kept";
+        appendXml(out, text);
+        return out.substr(4);
+    };
+    using namespace std::string_literals;
+    for (const std::string &text : {""s, "plain"s, "a & b < c > d \" '"s, "line\nfeed\ttab\rreturn"s, "\x01\x1F\x7F nul \0 inside"s,
+                                    "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xE2\x82\xAC \xF0\x9F\x98\x80"s, "cut \xD0"s, "cut \xE2\x82"s,
+                                    "cut \xF0\x9F\x98"s, "\xC0\x80 \xED\xA0\x80 \xEF\xBF\xBE \xEF\xBF\xBF \xF4\x90\x80\x80 \xF8\x88\x80\x80\x80 \xFF"s,
+                                    "]]> &amp; &#13;"s}) {
+        EXPECT_EQ(direct(text), viaTree(text));
+    }
+    // pieces that are and are not UTF-8, in any order
+    const std::vector<std::string> pieces = {"a",        "&",        "<",        ">",    "\r",       "\n",       "\t",           "\x02",
+                                             "\x7F",     "\x80",     "\xBF",     "\xC1", "\xC2",     "\xD0\xBF", "\xE0\x9F\xBF", "\xE0\xA0\x80",
+                                             "\xED\x9F\xBF", "\xED\xA0\x80", "\xEF\xBF\xBD", "\xEF\xBF\xBE", "\xF0\x8F\xBF\xBF", "\xF0\x90\x80\x80",
+                                             "\xF4\x8F\xBF\xBF", "\xF4\x90\x80\x80", "\xF5", "\xE2\x82", "\xF0\x9F", " "};
+    uint64_t state = 4242;
+    for (int round = 0; round < 20000; ++round) {
+        std::string text;
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        for (uint64_t n = (state >> 60) + 1, bits = state >> 8; n > 0; --n, bits /= pieces.size()) {
+            text += pieces[bits % pieces.size()];
+        }
+        ASSERT_TRUE(direct(text) == viaTree(text)) << "round " << round;
     }
 }
