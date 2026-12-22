@@ -17,7 +17,7 @@ int main(int argc, char *argv[])
 #pragma clang diagnostic pop
     } else {
         XTree tree;
-        XSheet *sheet = tree.addSheet("Prices");
+        XSheet *sheet = tree.addSheet("Sheet1");
         sheet->setString(0, 0, "Item");
         sheet->setString(0, 1, "Price");
         sheet->setString(0, 2, "Bought");
@@ -38,7 +38,7 @@ int main(int argc, char *argv[])
         head.border = XBorder::all(XBorderLine::THIN);
         head.alignment.horizontal = XHorizontal::CENTER;
         head.alignment.vertical = XVertical::CENTER;
-        sheet->setStyle(0, 0, 0, 2, head);
+        sheet->setStyle("A1:C1", head); // or by numbers: setStyle(0, 0, 0, 2, head)
         sheet->setRowHeight(0, 24);
         sheet->freeze("A2");
         sheet->setColumnWidth(0, 14);
@@ -65,6 +65,16 @@ int main(int argc, char *argv[])
         sheet->setStyle(0, 3, turned);
         sheet->setColumnWidth(3, 4);
         sheet->setRowHeight(0, 48);
+
+        // a note under the table over the width of it, in cells shown as one
+        sheet->setString(5, 0, "Prices as of the day they were bought");
+        sheet->merge("A6:D6"); // or by numbers: merge(5, 0, 5, 3)
+
+        // the sheet gets its name when it is known; the workbook refuses a name it cannot have
+        if (!tree.renameSheet("Sheet1", "Prices")) {
+            std::cout << "cannot rename: " << tree.error() << std::endl;
+            return 1;
+        }
         if (!tree.saveToFile(name)) {
             std::cout << "cannot save: " << tree.error() << std::endl;
             return 1;

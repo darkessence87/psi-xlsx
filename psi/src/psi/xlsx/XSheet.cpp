@@ -22,6 +22,14 @@ bool isAccepted(const XStyle &style) noexcept
            && isSize(style.font.size, XSheet::MAX_ROW_HEIGHT);
 }
 
+/// The corners of "B2:G2". @return false if there is no colon or a corner is no name of a cell.
+bool parseRange(std::string_view range, XSheet::Merge &corners)
+{
+    const size_t colon = range.find(':');
+    return colon != std::string_view::npos && XSheet::fromRef(range.substr(0, colon), corners.firstRow, corners.firstColumn)
+           && XSheet::fromRef(range.substr(colon + 1), corners.lastRow, corners.lastColumn);
+}
+
 /// The text that is the same for equal styles and for no others.
 std::string keyOf(const XStyle &style)
 {
@@ -331,6 +339,21 @@ bool XSheet::merge(uint32_t firstRow, uint32_t firstColumn, uint32_t lastRow, ui
     }
     m_merges.push_back({firstRow, firstColumn, lastRow, lastColumn});
     return true;
+}
+
+bool XSheet::merge(std::string_view range)
+{
+    Merge corners;
+    return parseRange(range, corners) && merge(corners.firstRow, corners.firstColumn, corners.lastRow, corners.lastColumn);
+}
+
+bool XSheet::setStyle(std::string_view range, const XStyle &style)
+{
+    Merge corners;
+    if (range.find(':') == std::string_view::npos) {
+        return fromRef(range, corners.firstRow, corners.firstColumn) && setStyle(corners.firstRow, corners.firstColumn, style);
+    }
+    return parseRange(range, corners) && setStyle(corners.firstRow, corners.firstColumn, corners.lastRow, corners.lastColumn, style);
 }
 
 const std::vector<XStyle> &XSheet::styles() const

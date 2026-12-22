@@ -40,7 +40,8 @@ public:
     bool isValid() const;
 
     /**
-     * @brief Why the workbook was not read, or why the last addSheet() or saveToFile() failed
+     * @brief Why the workbook was not read, or why the last addSheet(), renameSheet() or
+     * saveToFile() failed
      *
      * @return const std::string&
      */
@@ -102,6 +103,26 @@ public:
     XSheet *addSheet(std::string_view name);
 
     /**
+     * @brief Give a sheet another name. Formulas that name the sheet ("Old!A1") are not changed.
+     *
+     * @param name the name it has
+     * @param newName the rules of addSheet(); the name the sheet has, in any case of letters,
+     * is accepted
+     * @return false there is no such sheet or the name is not accepted, see error(); the sheet
+     * keeps its name
+     */
+    bool renameSheet(std::string_view name, std::string_view newName);
+
+    /**
+     * @brief Give a sheet another name
+     *
+     * @param index number of the sheet, from 0
+     * @param newName see renameSheet()
+     * @return false there are fewer sheets or the name is not accepted, see error()
+     */
+    bool renameSheet(size_t index, std::string_view newName);
+
+    /**
      * @brief removeSheet
      *
      * @param name name
@@ -141,6 +162,9 @@ public:
 
 private:
     bool saveToPath(const std::filesystem::path &path, int level);
+    /// Whether a sheet may have this name; @p renamed is the sheet that gets it, if it is there
+    /// already. Sets m_error if not.
+    bool acceptsName(std::string_view name, const XSheet *renamed);
 
 private:
     std::vector<std::unique_ptr<XSheet>> m_sheets;

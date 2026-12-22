@@ -695,3 +695,41 @@ TEST(XlsxStyleTests, a_report_with_everything_at_once_is_written_and_read_back)
     // the same workbook, the same bytes
     EXPECT_TRUE(tree.toString() == tree.toString());
 }
+
+TEST(XlsxStyleTests, a_style_is_given_by_the_name_of_a_range_or_of_a_cell)
+{
+    XStyle boxed;
+    boxed.border = XBorder::all(XBorderLine::THIN);
+
+    XSheet byName("s");
+    EXPECT_TRUE(byName.setStyle("B2:D3", boxed));
+    EXPECT_TRUE(byName.setStyle("$f$5:g$5", boxed));
+    EXPECT_TRUE(byName.setStyle("A9", boxed));    // one cell
+    EXPECT_TRUE(byName.setStyle("$b$9", boxed));
+    EXPECT_TRUE(byName.setStyle("C9:C9", boxed)); // a range of one cell, as with numbers
+
+    XSheet byNumbers("s");
+    byNumbers.setStyle(1, 1, 2, 3, boxed);
+    byNumbers.setStyle(4, 5, 4, 6, boxed);
+    byNumbers.setStyle(8, 0, boxed);
+    byNumbers.setStyle(8, 1, boxed);
+    byNumbers.setStyle(8, 2, 8, 2, boxed);
+    EXPECT_EQ(byName.styledCells().size(), 11u);
+    EXPECT_TRUE(byName.styledCells() == byNumbers.styledCells());
+    EXPECT_TRUE(*byName.style(2, 3) == boxed);
+
+    // an unchanged style makes the cells of the range plain
+    EXPECT_TRUE(byName.setStyle("C2:C3", XStyle {}));
+    EXPECT_EQ(byName.styledCells().size(), 9u);
+    EXPECT_TRUE(byName.style(1, 2) == nullptr);
+
+    // refused: no name of a cell or of a range, corners the wrong way round, a style that is not accepted
+    for (const char *range : {"", ":", "B2:", ":D3", "B:D", "2:3", "B0:D3", "B2:D3:E4", "B2 :D3", "Sheet1!B2", "XFE1", "A1:XFE1", "D3:B2", "B3:D2", "D2:B3"}) {
+        EXPECT_FALSE(byName.setStyle(range, boxed)) << range;
+    }
+    XStyle turned = boxed;
+    turned.alignment.rotation = 91;
+    EXPECT_FALSE(byName.setStyle("B2:D3", turned));
+    EXPECT_FALSE(byName.setStyle("B2", turned));
+    EXPECT_EQ(byName.styledCells().size(), 9u);
+}

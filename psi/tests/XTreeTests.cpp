@@ -474,3 +474,186 @@ TEST(XlsxTreeTests, a_workbook_without_formatting_is_written_as_the_same_bytes_a
     EXPECT_EQ(empty.size(), 4047u);
     EXPECT_EQ(fingerprint(empty), 12172324470375288492ull);
 }
+
+TEST(XlsxTreeTests, a_sheet_is_renamed_by_the_rules_of_a_new_name)
+{
+    XTree tree;
+    XSheet *first = tree.addSheet("Sheet1");
+    XSheet *second = tree.addSheet("Data");
+    first->setNumber(0, 0, 1);
+    second->setFormula(0, 0, "Sheet1!A1+1");
+
+    ASSERT_TRUE(tree.renameSheet("Sheet1", "Total")) << tree.error();
+    EXPECT_EQ(first->name(), "Total");
+    EXPECT_TRUE(tree.sheet("Total") == first);
+    EXPECT_TRUE(tree.sheet("Sheet1") == nullptr);
+    EXPECT_TRUE(tree.getSheetNames() == std::vector<std::string>({"Total", "Data"})); // the order stays
+    EXPECT_EQ(first->getNumber(0, 0), 1.0);
+    // a formula that names the sheet is left as it was
+    EXPECT_EQ(second->getFormula(0, 0), "Sheet1!A1+1");
+
+    // by the number of the sheet, and by the name the sheet gives itself
+    ASSERT_TRUE(tree.renameSheet(size_t(1), "Deaths"));
+    EXPECT_EQ(second->name(), "Deaths");
+    ASSERT_TRUE(tree.renameSheet(second->name(), "Deaths 2"));
+    EXPECT_EQ(second->name(), "Deaths 2");
+    ASSERT_TRUE(tree.renameSheet(second->name(), std::string_view(second->name()).substr(0, 6))); // a part of its own name
+    EXPECT_EQ(second->name(), "Deaths");
+
+    // its own name, and its own name in another case of letters
+    EXPECT_TRUE(tree.renameSheet("Total", "Total"));
+    EXPECT_TRUE(tree.renameSheet("Total", "TOTAL"));
+    EXPECT_EQ(first->name(), "TOTAL");
+    EXPECT_TRUE(tree.renameSheet(size_t(0), "total"));
+    EXPECT_EQ(first->name(), "total");
+
+    // no such sheet
+    EXPECT_FALSE(tree.renameSheet("Total", "x")); // found by its exact name, as sheet() finds it
+    EXPECT_EQ(tree.error(), "there is no such sheet");
+    EXPECT_FALSE(tree.renameSheet("Nowhere", "x"));
+    EXPECT_FALSE(tree.renameSheet(size_t(2), "x"));
+    EXPECT_EQ(tree.error(), "there is no such sheet");
+
+    // the name of another sheet, in any case of letters
+    EXPECT_FALSE(tree.renameSheet("total", "Deaths"));
+    EXPECT_EQ(tree.error(), "there is a sheet with this name already");
+    EXPECT_FALSE(tree.renameSheet("total", "DEATHS"));
+    EXPECT_FALSE(tree.renameSheet(size_t(1), "TOTAL"));
+    EXPECT_EQ(tree.error(), "there is a sheet with this name already");
+
+    // 1 to 31 characters
+    EXPECT_FALSE(tree.renameSheet("total", ""));
+    EXPECT_EQ(tree.error(), "the name of a sheet has 1 to 31 characters");
+    EXPECT_FALSE(tree.renameSheet("total", std::string(32, 'n')));
+    EXPECT_EQ(tree.error(), "the name of a sheet has 1 to 31 characters");
+    std::string cyrillic;
+    for (int i = 0; i < 32; ++i) {
+        cyrillic += "\xD0\xB6";
+    }
+    EXPECT_FALSE(tree.renameSheet(size_t(0), cyrillic));
+
+    // the characters a name may not have
+    for (const std::string name : {"a/b", "a\\b", "a:b", "a?b", "a*b", "a[b", "a]b", "'a", "a'"}) {
+        EXPECT_FALSE(tree.renameSheet("total", name)) << name;
+        EXPECT_EQ(tree.error(), "the name of a sheet may not have : \\ / ? * [ ] in it or an apostrophe at its start or end");
+        EXPECT_FALSE(tree.renameSheet(size_t(0), name)) << name;
+    }
+
+    // what was refused changed nothing
+    EXPECT_TRUE(tree.getSheetNames() == std::vector<std::string>({"total", "Deaths"}));
+    EXPECT_TRUE(tree.isValid());
+
+    // the longest name, and a name that was taken until its sheet was renamed
+    EXPECT_TRUE(tree.renameSheet("total", std::string(31, 'n')));
+    EXPECT_TRUE(tree.renameSheet("Deaths", "Total"));
+    EXPECT_TRUE(tree.addSheet("deaths") != nullptr);
+    EXPECT_TRUE(tree.renameSheet(size_t(0), "it's fine"));
+}
+
+TEST(XlsxTreeTests, a_renamed_sheet_is_written_and_read_back_with_its_new_name)
+{
+    XTree tree;
+    XSheet *first = tree.addSheet("Sheet1");
+    XSheet *second = tree.addSheet("Sheet2");
+    first->setString(0, 0, "one");
+    second->setNumber(1, 1, 2);
+    second->merge("A1:B1");
+    ASSERT_TRUE(tree.renameSheet("Sheet1", "\xD0\x98\xD1\x82\xD0\xBE\xD0\xB3 & <1>"));
+    ASSERT_TRUE(tree.renameSheet(size_t(1), "DPS"));
+
+    const std::string bytes = tree.toString();
+    const XTree loaded = XlsxParser::loadFromString(bytes);
+    ASSERT_TRUE(loaded.isValid()) << loaded.error();
+    EXPECT_TRUE(loaded.getSheetNames() == std::vector<std::string>({"\xD0\x98\xD1\x82\xD0\xBE\xD0\xB3 & <1>", "DPS"}));
+    EXPECT_TRUE(same(tree, loaded));
+    EXPECT_EQ(loaded.sheet("DPS")->getNumber(1, 1), 2.0);
+    EXPECT_TRUE(loaded.sheet("Sheet1") == nullptr);
+
+    // a workbook whose sheets were renamed is the workbook that had these names from the start
+    XTree named;
+    named.addSheet("\xD0\x98\xD1\x82\xD0\xBE\xD0\xB3 & <1>")->setString(0, 0, "one");
+    XSheet *other = named.addSheet("DPS");
+    other->setNumber(1, 1, 2);
+    other->merge(0, 0, 0, 1);
+    EXPECT_TRUE(named.toString() == bytes);
+
+    // a workbook that was read is renamed too
+    XTree again = XlsxParser::loadFromString(bytes);
+    ASSERT_TRUE(again.renameSheet("DPS", "HEAL"));
+    EXPECT_FALSE(again.renameSheet(size_t(0), "heal"));
+    const XTree last = XlsxParser::loadFromString(again.toString());
+    ASSERT_TRUE(last.isValid()) << last.error();
+    EXPECT_TRUE(last.getSheetNames() == std::vector<std::string>({"\xD0\x98\xD1\x82\xD0\xBE\xD0\xB3 & <1>", "HEAL"}));
+}
+
+TEST(XlsxSheetTests, cells_are_merged_by_the_name_of_a_range)
+{
+    XSheet sheet("s");
+    EXPECT_TRUE(sheet.merge("B2:G2"));
+    EXPECT_TRUE(sheet.merge("b3:g4"));
+    EXPECT_TRUE(sheet.merge("$B$5:$G$5"));
+    EXPECT_TRUE(sheet.merge("$b6:G$7"));
+    EXPECT_TRUE(sheet.merge("A1:XFD1048576")); // the whole sheet
+    ASSERT_EQ(sheet.merges().size(), 5u);
+    EXPECT_TRUE(sheet.merges()[0] == (XSheet::Merge {1, 1, 1, 6}));
+    EXPECT_TRUE(sheet.merges()[1] == (XSheet::Merge {2, 1, 3, 6}));
+    EXPECT_TRUE(sheet.merges()[2] == (XSheet::Merge {4, 1, 4, 6}));
+    EXPECT_TRUE(sheet.merges()[3] == (XSheet::Merge {5, 1, 6, 6}));
+    EXPECT_TRUE(sheet.merges()[4] == (XSheet::Merge {0, 0, XSheet::MAX_ROWS - 1, XSheet::MAX_COLUMNS - 1}));
+
+    // the same as the merge by numbers
+    XSheet numbers("s");
+    numbers.merge(1, 1, 1, 6);
+    EXPECT_TRUE(numbers.merges()[0] == sheet.merges()[0]);
+
+    // no colon
+    EXPECT_FALSE(sheet.merge(""));
+    EXPECT_FALSE(sheet.merge("B2"));
+    EXPECT_FALSE(sheet.merge("B2 G2"));
+    EXPECT_FALSE(sheet.merge("B2-G2"));
+    // a corner is no name of a cell
+    EXPECT_FALSE(sheet.merge(":"));
+    EXPECT_FALSE(sheet.merge("B2:"));
+    EXPECT_FALSE(sheet.merge(":G2"));
+    EXPECT_FALSE(sheet.merge("B2:G"));
+    EXPECT_FALSE(sheet.merge("B:G"));
+    EXPECT_FALSE(sheet.merge("2:3"));
+    EXPECT_FALSE(sheet.merge("B0:G2"));
+    EXPECT_FALSE(sheet.merge("B2:G2:H2"));
+    EXPECT_FALSE(sheet.merge("B2: G2"));
+    EXPECT_FALSE(sheet.merge(" B2:G2"));
+    EXPECT_FALSE(sheet.merge("B2:G2 "));
+    EXPECT_FALSE(sheet.merge("Sheet1!B2:G2"));
+    EXPECT_FALSE(sheet.merge("B2:XFE2"));     // behind the last column
+    EXPECT_FALSE(sheet.merge("B2:G1048577")); // behind the last row
+    // one cell
+    EXPECT_FALSE(sheet.merge("B2:B2"));
+    EXPECT_FALSE(sheet.merge("B2:$b$2"));
+    // the corners the wrong way round
+    EXPECT_FALSE(sheet.merge("G2:B2"));
+    EXPECT_FALSE(sheet.merge("B3:G2"));
+    EXPECT_FALSE(sheet.merge("G3:B2"));
+    EXPECT_EQ(sheet.merges().size(), 5u);
+
+    // a corner is read as freeze() and fromRef() read the name of a cell
+    for (const char *name : {"B6", "b6", "$B$6", "$b6", "B$6", "AA10", "XFD1048576"}) {
+        uint32_t row = 0;
+        uint32_t column = 0;
+        ASSERT_TRUE(XSheet::fromRef(name, row, column)) << name;
+        XSheet one("s");
+        EXPECT_TRUE(one.freeze(name)) << name;
+        EXPECT_TRUE(one.frozen() == XSheet::Place(row, column)) << name;
+        if (row == 0 || column == 0) {
+            continue;
+        }
+        EXPECT_TRUE(one.merge(std::string("A1:") + name)) << name;
+        EXPECT_TRUE(one.merges()[0] == (XSheet::Merge {0, 0, row, column})) << name;
+        EXPECT_TRUE(one.merge(std::string(name) + ":" + name) == false) << name;
+    }
+    for (const char *name : {"", "6B", "B", "6", "B0", "B-6", "B6 ", "XFE1", "A1048577", "$$B6", "B$$6", "B6$"}) {
+        XSheet one("s");
+        EXPECT_FALSE(one.freeze(name)) << name;
+        EXPECT_FALSE(one.merge(std::string("A1:") + name)) << name;
+        EXPECT_FALSE(one.merge(std::string(name) + ":XFD1048576")) << name;
+    }
+}

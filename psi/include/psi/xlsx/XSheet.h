@@ -10,6 +10,8 @@
 
 namespace psi::xlsx {
 
+class XTree;
+
 /**
  * @brief XSheet represents one sheet of a workbook in memory: its cells and how they look
  *
@@ -76,7 +78,8 @@ public:
     static bool fromRef(std::string_view ref, uint32_t &row, uint32_t &column);
 
     /**
-     * @brief name
+     * @brief name. A sheet is renamed by its workbook, which knows the names of the others:
+     * XTree::renameSheet().
      *
      * @return const std::string&
      */
@@ -215,6 +218,16 @@ public:
     bool merge(uint32_t firstRow, uint32_t firstColumn, uint32_t lastRow, uint32_t lastColumn);
 
     /**
+     * @brief Show the cells of a rectangle as one cell
+     *
+     * @param range the names of two corners with a colon between them, each as fromRef() takes
+     * it: "B2:G2", "b2:g2", "$B$2:$G$2"
+     * @return false there is no colon, a corner is no name of a cell, or the rectangle is one
+     * cell or has its corners the wrong way round
+     */
+    bool merge(std::string_view range);
+
+    /**
      * @brief Gives access to the different styles the cells of the sheet were given. A style that
      * no cell has any more stays in the list.
      *
@@ -252,6 +265,15 @@ public:
      * the style is not accepted, see setStyle()
      */
     bool setStyle(uint32_t firstRow, uint32_t firstColumn, uint32_t lastRow, uint32_t lastColumn, const XStyle &style);
+
+    /**
+     * @brief Give every cell of a rectangle, or one cell, a style in place of the one it has
+     *
+     * @param range "B2:G2" as merge() takes it, or the name of one cell: "B2"
+     * @return false @p range is neither, the corners are the wrong way round, or the style is
+     * not accepted, see setStyle()
+     */
+    bool setStyle(std::string_view range, const XStyle &style);
 
     /// @brief Change the fill of a cell; the rest of its style stays. @return false see setStyle()
     bool setFill(uint32_t row, uint32_t column, XColor color);
@@ -362,6 +384,8 @@ private:
     SizeMap m_columnWidths;
     SizeMap m_rowHeights;
     Place m_frozen {0, 0};
+
+    friend class XTree; // renames the sheet
 };
 
 } // namespace psi::xlsx

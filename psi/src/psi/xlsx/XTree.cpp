@@ -432,25 +432,61 @@ XSheet *XTree::sheet(size_t index)
     return index < m_sheets.size() ? m_sheets[index].get() : nullptr;
 }
 
-XSheet *XTree::addSheet(std::string_view name)
+bool XTree::acceptsName(std::string_view name, const XSheet *renamed)
 {
     const size_t length = detail::utf16Length(name);
     if (length == 0 || length > 31) {
         m_error = "the name of a sheet has 1 to 31 characters";
-        return nullptr;
+        return false;
     }
     if (name.find_first_of(":\\/?*[]") != std::string_view::npos || name.front() == '\'' || name.back() == '\'') {
         m_error = "the name of a sheet may not have : \\ / ? * [ ] in it or an apostrophe at its start or end";
-        return nullptr;
+        return false;
     }
     for (const auto &sheet : m_sheets) {
-        if (sameName(sheet->name(), name)) {
+        if (sheet.get() != renamed && sameName(sheet->name(), name)) {
             m_error = "there is a sheet with this name already";
-            return nullptr;
+            return false;
         }
+    }
+    return true;
+}
+
+XSheet *XTree::addSheet(std::string_view name)
+{
+    if (!acceptsName(name, nullptr)) {
+        return nullptr;
     }
     m_sheets.push_back(std::make_unique<XSheet>(std::string(name)));
     return m_sheets.back().get();
+}
+
+bool XTree::renameSheet(std::string_view name, std::string_view newName)
+{
+    XSheet *renamed = sheet(name);
+    if (renamed == nullptr) {
+        m_error = "there is no such sheet";
+        return false;
+    }
+    if (!acceptsName(newName, renamed)) {
+        return false;
+    }
+    // newName may be a part of the name it replaces
+    renamed->m_name = std::string(newName);
+    return true;
+}
+
+bool XTree::renameSheet(size_t index, std::string_view newName)
+{
+    if (index >= m_sheets.size()) {
+        m_error = "there is no such sheet";
+        return false;
+    }
+    if (!acceptsName(newName, m_sheets[index].get())) {
+        return false;
+    }
+    m_sheets[index]->m_name = std::string(newName);
+    return true;
 }
 
 bool XTree::removeSheet(std::string_view name)
