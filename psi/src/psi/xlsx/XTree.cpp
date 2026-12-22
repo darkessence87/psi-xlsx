@@ -1,5 +1,7 @@
 #include "psi/xlsx/XTree.h"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include "psi/zip/ZipParser.h"
 
 #include "Internal.h"
+#include "StyleTable.h"
 
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 
@@ -21,11 +24,6 @@ constexpr const char *NS_DOC_RELS = "http://schemas.openxmlformats.org/officeDoc
 constexpr const char *NS_PACKAGE_RELS = "http://schemas.openxmlformats.org/package/2006/relationships";
 constexpr const char *NS_CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types";
 constexpr const char *TYPE_PREFIX = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
-
-// The cell formats of styles.xml below, by their number.
-constexpr char STYLE_DATE = '1';
-constexpr char STYLE_DATE_TIME = '2';
-constexpr char STYLE_TIME = '3';
 
 constexpr const char *DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 
@@ -65,24 +63,6 @@ void appendElement(std::string &out, const char *name, std::string_view text)
     out.append(name);
     out.push_back('>');
 }
-
-/// The least a program needs to show the cells: one font, the two fills and the border that must
-/// be there, and four cell formats - plain, date (format 14), date with time (22), time (21).
-constexpr const char *STYLES =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-    "<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>"
-    "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"
-    "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
-    "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-    "<cellXfs count=\"4\">"
-    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
-    "<xf numFmtId=\"14\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
-    "<xf numFmtId=\"22\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
-    "<xf numFmtId=\"21\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
-    "</cellXfs>"
-    "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>"
-    "</styleSheet>";
 
 /// The texts of all sheets, each kept once; a cell holds the number of its text.
 class SharedStrings final
@@ -138,105 +118,217 @@ private:
     size_t m_uses = 0;
 };
 
-/// @param hasFormulas set if a cell has a formula
-std::string sheetXml(const XSheet &sheet, SharedStrings &strings, bool &hasFormulas)
+/// <sheetViews> with the rows above @p frozen and the columns to the left of it kept in view.
+void appendFreeze(std::string &out, XSheet::Place frozen)
 {
+    const bool rows = frozen.first != 0;
+    const bool columns = frozen.second != 0;
+    const char *active = rows && columns ? "bottomRight" : rows ? "bottomLeft" : "topRight";
+    out.append("<sheetViews><sheetView workbookViewId=\"0\"><pane");
+    if (columns) {
+        out.append(" xSplit=\"");
+        appendNumber(out, frozen.second);
+        out.push_back('"');
+    }
+    if (rows) {
+        out.append(" ySplit=\"");
+        appendNumber(out, frozen.first);
+        out.push_back('"');
+    }
+    out.append(" topLeftCell=\"");
+    appendRef(out, frozen.first, frozen.second);
+    out.append("\" activePane=\"").append(active).append("\" state=\"frozen\"/>");
+    // every pane there is has its own selection
+    if (rows && columns) {
+        out.append("<selection pane=\"topRight\"/><selection pane=\"bottomLeft\"/>");
+    }
+    out.append("<selection pane=\"").append(active).append("\"/></sheetView></sheetViews>");
+}
+
+/// <cols>: columns next to each other with the same width are written as one range.
+void appendColumns(std::string &out, const XSheet::SizeMap &widths)
+{
+    out.append("<cols>");
+    for (auto itr = widths.begin(); itr != widths.end();) {
+        const uint32_t first = itr->first;
+        uint32_t last = first;
+        const std::string width = detail::formatNumber(itr->second);
+        for (++itr; itr != widths.end() && itr->first == last + 1 && detail::formatNumber(itr->second) == width; ++itr) {
+            last = itr->first;
+        }
+        out.append("<col min=\"");
+        appendNumber(out, size_t(first) + 1);
+        out.append("\" max=\"");
+        appendNumber(out, size_t(last) + 1);
+        out.append("\" width=\"").append(width).append("\" customWidth=\"1\"/>");
+    }
+    out.append("</cols>");
+}
+
+/// @param hasFormulas set if a cell has a formula
+std::string sheetXml(const XSheet &sheet, SharedStrings &strings, detail::StyleTable &styles, bool &hasFormulas)
+{
+    const auto &cells = sheet.cells();
+    const auto &styled = sheet.styledCells();
+    const auto &heights = sheet.rowHeights();
+
     std::string out;
-    out.reserve(300 + sheet.cells().size() * 40);
+    out.reserve(300 + cells.size() * 40 + styled.size() * 24);
     out.append(DECLARATION);
     out.append("<worksheet xmlns=\"").append(NS_MAIN).append("\"><dimension ref=\"A1");
-    const uint32_t rows = sheet.rowCount();
-    const uint32_t columns = sheet.columnCount();
+    // the cells in use: those with a value and those with a style
+    uint32_t rows = sheet.rowCount();
+    uint32_t columns = sheet.columnCount();
+    if (!styled.empty()) {
+        rows = std::max(rows, styled.rbegin()->first.first + 1);
+        for (const auto &[place, number] : styled) {
+            columns = std::max(columns, place.second + 1);
+        }
+    }
     if (rows != 0) {
         out.push_back(':');
         appendRef(out, rows - 1, columns - 1);
     }
     out.append("\"/>");
 
-    out.append(sheet.cells().empty() ? "<sheetData/>" : "<sheetData>");
-    bool inRow = false;
-    uint32_t rowNumber = 0;
-    for (const auto &[place, cell] : sheet.cells()) {
-        if (!inRow || place.first != rowNumber) {
-            if (inRow) {
-                out.append("</row>");
-            }
-            inRow = true;
-            rowNumber = place.first;
-            out.append("<row r=\"");
-            appendNumber(out, size_t(rowNumber) + 1);
-            out.append("\">");
+    if (sheet.frozen() != XSheet::Place {0, 0}) {
+        appendFreeze(out, sheet.frozen());
+    }
+    if (!sheet.columnWidths().empty()) {
+        appendColumns(out, sheet.columnWidths());
+    }
+
+    // The number of the cell format by the style of the sheet (0: none) and the kind of the
+    // value: asked of the table once, not for every cell.
+    constexpr size_t UNKNOWN = static_cast<size_t>(-1);
+    std::array<size_t, detail::StyleTable::KINDS> unknown;
+    unknown.fill(UNKNOWN);
+    std::vector<std::array<size_t, detail::StyleTable::KINDS>> formats(sheet.styles().size() + 1, unknown);
+    const auto formatOf = [&](const size_t *style, detail::StyleTable::Kind kind) {
+        size_t &known = formats[style == nullptr ? 0 : *style + 1][kind];
+        if (known == UNKNOWN) {
+            known = styles.format(style == nullptr ? nullptr : &sheet.styles()[*style], kind);
         }
-        out.append("<c r=\"");
-        appendRef(out, place.first, place.second);
+        return known;
+    };
+
+    const bool hasRows = !cells.empty() || !styled.empty() || !heights.empty();
+    out.append(hasRows ? "<sheetData>" : "<sheetData/>");
+    auto cellItr = cells.begin();
+    auto styleItr = styled.begin();
+    auto heightItr = heights.begin();
+    while (cellItr != cells.end() || styleItr != styled.end() || heightItr != heights.end()) {
+        // the next row that has a cell, a style or a height
+        uint32_t rowNumber = XSheet::MAX_ROWS;
+        if (cellItr != cells.end()) {
+            rowNumber = cellItr->first.first;
+        }
+        if (styleItr != styled.end()) {
+            rowNumber = std::min(rowNumber, styleItr->first.first);
+        }
+        if (heightItr != heights.end()) {
+            rowNumber = std::min(rowNumber, heightItr->first);
+        }
+        out.append("<row r=\"");
+        appendNumber(out, size_t(rowNumber) + 1);
         out.push_back('"');
-        if (!cell.formula.empty()) {
-            hasFormulas = true;
+        if (heightItr != heights.end() && heightItr->first == rowNumber) {
+            out.append(" ht=\"").append(detail::formatNumber(heightItr->second)).append("\" customHeight=\"1\"");
+            ++heightItr;
         }
-
-        // the type or the format of the cell, and its value as it is stored
-        const char *type = nullptr;
-        char style = 0;
-        std::string value;
-        if (const auto *text = std::get_if<XString>(&cell.value)) {
-            if (cell.formula.empty()) {
-                type = "s";
-                appendNumber(value, strings.add(*text));
-            } else {
-                type = "str"; // the result of a formula is kept in the cell itself
-                value = detail::escapeText(*text);
-            }
-        } else if (const auto *number = std::get_if<XNumber>(&cell.value)) {
-            if (std::isfinite(*number)) {
-                value = detail::formatNumber(*number);
-            } else {
-                type = "e";
-                value = "#NUM!";
-            }
-        } else if (const auto *flag = std::get_if<bool>(&cell.value)) {
-            type = "b";
-            value = *flag ? "1" : "0";
-        } else if (const auto *date = std::get_if<XDate>(&cell.value)) {
-            if (std::isfinite(date->serial)) {
-                const bool whole = !(date->serial < std::floor(date->serial)) && !(date->serial > std::floor(date->serial));
-                style = date->serial >= 0 && date->serial < 1 ? STYLE_TIME : whole ? STYLE_DATE : STYLE_DATE_TIME;
-                value = detail::formatNumber(date->serial);
-            } else {
-                type = "e";
-                value = "#NUM!";
-            }
-        } else if (const auto *error = std::get_if<XError>(&cell.value)) {
-            type = "e";
-            value = error->code;
-        }
-        if (style != 0) {
-            out.append(" s=\"");
-            out.push_back(style);
-            out.push_back('"');
-        }
-        if (type != nullptr) {
-            out.append(" t=\"").append(type).push_back('"');
-        }
-
-        // the formula before the value
-        const bool hasValue = !std::holds_alternative<XNull>(cell.value);
-        if (cell.formula.empty() && !hasValue) {
+        const auto inRow = [rowNumber](const auto &itr, const auto &end) { return itr != end && itr->first.first == rowNumber; };
+        if (!inRow(cellItr, cells.end()) && !inRow(styleItr, styled.end())) {
             out.append("/>");
             continue;
         }
         out.push_back('>');
-        if (!cell.formula.empty()) {
-            appendElement(out, "f", cell.formula);
+
+        while (inRow(cellItr, cells.end()) || inRow(styleItr, styled.end())) {
+            // the next cell of the row: with a value, with a style, or with both
+            const bool hasCell = inRow(cellItr, cells.end()) && (!inRow(styleItr, styled.end()) || !(styleItr->first < cellItr->first));
+            const bool hasStyle = inRow(styleItr, styled.end()) && (!hasCell || !(cellItr->first < styleItr->first));
+            const XSheet::Place place = hasCell ? cellItr->first : styleItr->first;
+            static const XCell NO_CELL;
+            const XCell &cell = hasCell ? cellItr->second : NO_CELL;
+            const size_t *style = hasStyle ? &styleItr->second : nullptr;
+            if (hasCell) {
+                ++cellItr;
+            }
+            if (hasStyle) {
+                ++styleItr;
+            }
+
+            out.append("<c r=\"");
+            appendRef(out, place.first, place.second);
+            out.push_back('"');
+            if (!cell.formula.empty()) {
+                hasFormulas = true;
+            }
+
+            // the type or the format of the cell, and its value as it is stored
+            const char *type = nullptr;
+            auto kind = detail::StyleTable::PLAIN;
+            std::string value;
+            if (const auto *text = std::get_if<XString>(&cell.value)) {
+                if (cell.formula.empty()) {
+                    type = "s";
+                    appendNumber(value, strings.add(*text));
+                } else {
+                    type = "str"; // the result of a formula is kept in the cell itself
+                    value = detail::escapeText(*text);
+                }
+            } else if (const auto *number = std::get_if<XNumber>(&cell.value)) {
+                if (std::isfinite(*number)) {
+                    value = detail::formatNumber(*number);
+                } else {
+                    type = "e";
+                    value = "#NUM!";
+                }
+            } else if (const auto *flag = std::get_if<bool>(&cell.value)) {
+                type = "b";
+                value = *flag ? "1" : "0";
+            } else if (const auto *date = std::get_if<XDate>(&cell.value)) {
+                if (std::isfinite(date->serial)) {
+                    const bool whole = !(date->serial < std::floor(date->serial)) && !(date->serial > std::floor(date->serial));
+                    kind = date->serial >= 0 && date->serial < 1 ? detail::StyleTable::TIME
+                           : whole                               ? detail::StyleTable::DATE
+                                                                 : detail::StyleTable::DATE_TIME;
+                    value = detail::formatNumber(date->serial);
+                } else {
+                    type = "e";
+                    value = "#NUM!";
+                }
+            } else if (const auto *error = std::get_if<XError>(&cell.value)) {
+                type = "e";
+                value = error->code;
+            }
+            if (const size_t format = formatOf(style, kind); format != 0) {
+                out.append(" s=\"");
+                appendNumber(out, format);
+                out.push_back('"');
+            }
+            if (type != nullptr) {
+                out.append(" t=\"").append(type).push_back('"');
+            }
+
+            // the formula before the value
+            const bool hasValue = !std::holds_alternative<XNull>(cell.value);
+            if (cell.formula.empty() && !hasValue) {
+                out.append("/>");
+                continue;
+            }
+            out.push_back('>');
+            if (!cell.formula.empty()) {
+                appendElement(out, "f", cell.formula);
+            }
+            if (hasValue) {
+                appendElement(out, "v", value);
+            }
+            out.append("</c>");
         }
-        if (hasValue) {
-            appendElement(out, "v", value);
-        }
-        out.append("</c>");
-    }
-    if (inRow) {
         out.append("</row>");
     }
-    if (!sheet.cells().empty()) {
+    if (hasRows) {
         out.append("</sheetData>");
     }
 
@@ -378,12 +470,15 @@ std::string XTree::toString(int level) const
         return {};
     }
 
-    // the sheets first: they tell which texts the workbook has
+    // the sheets first: they tell which texts and which cell formats the workbook has
     SharedStrings strings;
+    detail::StyleTable styles;
     std::vector<std::string> sheetTexts;
     bool hasFormulas = false;
+    bool hasViews = false;
     for (const auto &sheet : m_sheets) {
-        sheetTexts.push_back(sheetXml(*sheet, strings, hasFormulas));
+        sheetTexts.push_back(sheetXml(*sheet, strings, styles, hasFormulas));
+        hasViews = hasViews || sheet->frozen() != XSheet::Place {0, 0};
     }
 
     xml::XTree types("Types");
@@ -403,6 +498,10 @@ std::string XTree::toString(int level) const
     xml::XTree workbook("workbook");
     workbook.root()->setAttribute("xmlns", NS_MAIN);
     workbook.root()->setAttribute("xmlns:r", NS_DOC_RELS);
+    if (hasViews) {
+        // the view of a sheet (its frozen rows and columns) belongs to a view of the workbook
+        workbook.root()->addChild("bookViews").addChild("workbookView");
+    }
     xml::XNode &sheets = workbook.root()->addChild("sheets");
 
     xml::XTree parts("Relationships");
@@ -434,7 +533,7 @@ std::string XTree::toString(int level) const
     for (size_t i = 0; i < sheetTexts.size(); ++i) {
         archive.add("xl/worksheets/sheet" + std::to_string(i + 1) + ".xml", sheetTexts[i]);
     }
-    archive.add("xl/styles.xml", STYLES);
+    archive.add("xl/styles.xml", styles.toXml());
     archive.add("xl/sharedStrings.xml", strings.toXml());
     return archive.toString(level);
 }

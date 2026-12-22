@@ -2,7 +2,55 @@
 
 #include "Internal.h"
 
+#include <cmath>
+
 namespace psi::xlsx {
+
+namespace {
+
+/// Whether a size is a number from 0 to @p limit.
+bool isSize(double value, double limit) noexcept
+{
+    return std::isfinite(value) && value >= 0 && value <= limit;
+}
+
+bool isAccepted(const XStyle &style) noexcept
+{
+    const auto isLine = [](XBorderLine line) { return line <= XBorderLine::DOUBLE; };
+    return style.alignment.rotation <= 90 && style.alignment.horizontal <= XHorizontal::RIGHT && style.alignment.vertical <= XVertical::TOP
+           && isLine(style.border.left) && isLine(style.border.right) && isLine(style.border.top) && isLine(style.border.bottom)
+           && isSize(style.font.size, XSheet::MAX_ROW_HEIGHT);
+}
+
+/// The text that is the same for equal styles and for no others.
+std::string keyOf(const XStyle &style)
+{
+    std::string key;
+    key.reserve(24 + style.font.name.size() + style.numberFormat.size());
+    key.push_back(style.fill ? '1' : '0');
+    if (style.fill) {
+        key.push_back(static_cast<char>(style.fill->red));
+        key.push_back(static_cast<char>(style.fill->green));
+        key.push_back(static_cast<char>(style.fill->blue));
+    }
+    key.push_back(static_cast<char>('0' + (style.font.bold ? 1 : 0) + (style.font.italic ? 2 : 0)));
+    key.push_back(static_cast<char>(style.border.left));
+    key.push_back(static_cast<char>(style.border.right));
+    key.push_back(static_cast<char>(style.border.top));
+    key.push_back(static_cast<char>(style.border.bottom));
+    key.push_back(static_cast<char>(style.alignment.horizontal));
+    key.push_back(static_cast<char>(style.alignment.vertical));
+    key.push_back(static_cast<char>(style.alignment.rotation));
+    key.push_back(style.alignment.wrap ? '1' : '0');
+    key.append(detail::formatNumber(style.font.size));
+    key.push_back('\0');
+    key.append(style.font.name);
+    key.push_back('\0');
+    key.append(style.numberFormat);
+    return key;
+}
+
+} // namespace
 
 XSheet::XSheet(std::string name)
     : m_name(std::move(name))
@@ -262,6 +310,12 @@ void XSheet::clear()
 {
     m_cells.clear();
     m_merges.clear();
+    m_styles.clear();
+    m_styleNumbers.clear();
+    m_styledCells.clear();
+    m_columnWidths.clear();
+    m_rowHeights.clear();
+    m_frozen = {0, 0};
 }
 
 const std::vector<XSheet::Merge> &XSheet::merges() const
@@ -277,6 +331,174 @@ bool XSheet::merge(uint32_t firstRow, uint32_t firstColumn, uint32_t lastRow, ui
     }
     m_merges.push_back({firstRow, firstColumn, lastRow, lastColumn});
     return true;
+}
+
+const std::vector<XStyle> &XSheet::styles() const
+{
+    return m_styles;
+}
+
+const XSheet::StyleMap &XSheet::styledCells() const
+{
+    return m_styledCells;
+}
+
+const XStyle *XSheet::style(uint32_t row, uint32_t column) const
+{
+    const auto itr = m_styledCells.find({row, column});
+    return itr == m_styledCells.end() ? nullptr : &m_styles[itr->second];
+}
+
+XStyle XSheet::styleFor(uint32_t row, uint32_t column) const
+{
+    const XStyle *current = style(row, column);
+    return current == nullptr ? XStyle {} : *current;
+}
+
+bool XSheet::setStyle(uint32_t row, uint32_t column, const XStyle &style)
+{
+    return setStyle(row, column, row, column, style);
+}
+
+bool XSheet::setStyle(uint32_t firstRow, uint32_t firstColumn, uint32_t lastRow, uint32_t lastColumn, const XStyle &style)
+{
+    if (lastRow >= MAX_ROWS || lastColumn >= MAX_COLUMNS || firstRow > lastRow || firstColumn > lastColumn || !isAccepted(style)) {
+        return false;
+    }
+    if (style == XStyle {}) {
+        for (uint32_t row = firstRow; row <= lastRow; ++row) {
+            m_styledCells.erase(m_styledCells.lower_bound({row, firstColumn}), m_styledCells.upper_bound({row, lastColumn}));
+        }
+        return true;
+    }
+
+    // equal styles are kept once: a sheet has many cells and few ways they look
+    const auto [known, added] = m_styleNumbers.try_emplace(keyOf(style), m_styles.size());
+    if (added) {
+        m_styles.push_back(style);
+    }
+    const size_t number = known->second;
+    for (uint32_t row = firstRow; row <= lastRow; ++row) {
+        for (uint32_t column = firstColumn; column <= lastColumn; ++column) {
+            const Place place {row, column};
+            // as with the cells: behind the last one no search is needed
+            if (m_styledCells.empty() || m_styledCells.rbegin()->first < place) {
+                m_styledCells.emplace_hint(m_styledCells.end(), place, number);
+            } else {
+                m_styledCells[place] = number;
+            }
+        }
+    }
+    return true;
+}
+
+bool XSheet::setFill(uint32_t row, uint32_t column, XColor color)
+{
+    XStyle changed = styleFor(row, column);
+    changed.fill = color;
+    return setStyle(row, column, changed);
+}
+
+bool XSheet::setFont(uint32_t row, uint32_t column, const XFont &font)
+{
+    XStyle changed = styleFor(row, column);
+    changed.font = font;
+    return setStyle(row, column, changed);
+}
+
+bool XSheet::setBorder(uint32_t row, uint32_t column, const XBorder &border)
+{
+    XStyle changed = styleFor(row, column);
+    changed.border = border;
+    return setStyle(row, column, changed);
+}
+
+bool XSheet::setAlignment(uint32_t row, uint32_t column, const XAlignment &alignment)
+{
+    XStyle changed = styleFor(row, column);
+    changed.alignment = alignment;
+    return setStyle(row, column, changed);
+}
+
+bool XSheet::setNumberFormat(uint32_t row, uint32_t column, std::string_view format)
+{
+    XStyle changed = styleFor(row, column);
+    changed.numberFormat.assign(format);
+    return setStyle(row, column, changed);
+}
+
+bool XSheet::removeStyle(uint32_t row, uint32_t column)
+{
+    return m_styledCells.erase({row, column}) != 0;
+}
+
+const XSheet::SizeMap &XSheet::columnWidths() const
+{
+    return m_columnWidths;
+}
+
+double XSheet::columnWidth(uint32_t column) const
+{
+    const auto itr = m_columnWidths.find(column);
+    return itr == m_columnWidths.end() ? 0 : itr->second;
+}
+
+bool XSheet::setColumnWidth(uint32_t column, double width)
+{
+    if (column >= MAX_COLUMNS || !isSize(width, MAX_COLUMN_WIDTH)) {
+        return false;
+    }
+    if (width > 0) {
+        m_columnWidths[column] = width;
+    } else {
+        m_columnWidths.erase(column);
+    }
+    return true;
+}
+
+const XSheet::SizeMap &XSheet::rowHeights() const
+{
+    return m_rowHeights;
+}
+
+double XSheet::rowHeight(uint32_t row) const
+{
+    const auto itr = m_rowHeights.find(row);
+    return itr == m_rowHeights.end() ? 0 : itr->second;
+}
+
+bool XSheet::setRowHeight(uint32_t row, double height)
+{
+    if (row >= MAX_ROWS || !isSize(height, MAX_ROW_HEIGHT)) {
+        return false;
+    }
+    if (height > 0) {
+        m_rowHeights[row] = height;
+    } else {
+        m_rowHeights.erase(row);
+    }
+    return true;
+}
+
+XSheet::Place XSheet::frozen() const
+{
+    return m_frozen;
+}
+
+bool XSheet::freeze(uint32_t row, uint32_t column)
+{
+    if (row >= MAX_ROWS || column >= MAX_COLUMNS) {
+        return false;
+    }
+    m_frozen = {row, column};
+    return true;
+}
+
+bool XSheet::freeze(std::string_view ref)
+{
+    uint32_t row = 0;
+    uint32_t column = 0;
+    return fromRef(ref, row, column) && freeze(row, column);
 }
 
 } // namespace psi::xlsx

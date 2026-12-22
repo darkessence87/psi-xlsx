@@ -12,9 +12,9 @@ class XlsxParser;
 /**
  * @brief XTree represents xlsx workbook in memory: its sheets with their cells
  *
- * What a workbook holds besides values, formulas and merged cells (fonts, colours, column
- * widths, pictures, charts, comments) is not kept: a workbook that was read and is written
- * again has the same values in plain cells.
+ * The formatting a sheet was given (XStyle, the widths of columns, the heights of rows, the
+ * frozen rows and columns) is written, but it is not read: a workbook that was read has plain
+ * cells. What else a workbook holds (pictures, charts, comments) is not kept.
  */
 class XTree final
 {

@@ -1,5 +1,6 @@
 set(SOURCES
     src/psi/xlsx/Internal.cpp
+    src/psi/xlsx/StyleTable.cpp
     src/psi/xlsx/XlsxParser.cpp
     src/psi/xlsx/XSheet.cpp
     src/psi/xlsx/XTree.cpp
@@ -24,6 +25,7 @@ psi_config_target(${target_lib})
 set(TEST_SRC
     tests/InternalTests.cpp
     tests/XlsxParserTests.cpp
+    tests/XStyleTests.cpp
     tests/XTreeTests.cpp
 )
 psi_make_tests("Xlsx" "${TEST_SRC}" "${target_lib}")

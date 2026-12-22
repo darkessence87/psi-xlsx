@@ -4,7 +4,8 @@
 
 using namespace psi::xlsx;
 
-// Without arguments: builds a workbook, saves it as example.xlsx and reads it back.
+// Without arguments: builds a workbook with formatting, saves it as example.xlsx and reads it back
+// (the values come back; formatting is written but not read).
 // With the name of an xlsx file: prints what its sheets hold.
 int main(int argc, char *argv[])
 {
@@ -28,6 +29,42 @@ int main(int argc, char *argv[])
         sheet->setDate(2, 2, XDate::fromParts(2024, 2, 3, 9, 30));
         sheet->setString(3, 0, "Total");
         sheet->setFormula(3, 1, "SUM(B2:B3)");
+
+        // how it looks: a grey bold head that stays in view, prices with two decimals,
+        // a line around every cell and a double line under the last item
+        XStyle head;
+        head.fill = XColor {217, 217, 217};
+        head.font.bold = true;
+        head.border = XBorder::all(XBorderLine::THIN);
+        head.alignment.horizontal = XHorizontal::CENTER;
+        head.alignment.vertical = XVertical::CENTER;
+        sheet->setStyle(0, 0, 0, 2, head);
+        sheet->setRowHeight(0, 24);
+        sheet->freeze("A2");
+        sheet->setColumnWidth(0, 14);
+        sheet->setColumnWidth(2, 18);
+
+        XStyle boxed;
+        boxed.border = XBorder::all(XBorderLine::THIN);
+        sheet->setStyle(1, 0, 3, 2, boxed); // the cell C4 has no value and gets its border too
+        for (uint32_t column = 0; column < 3; ++column) {
+            XBorder border = XBorder::all(XBorderLine::THIN);
+            border.bottom = XBorderLine::DOUBLE;
+            sheet->setBorder(2, column, border);
+        }
+        for (uint32_t row = 1; row < 4; ++row) {
+            sheet->setNumberFormat(row, 1, "0.00"); // the border of the cell stays
+        }
+        sheet->setFont(3, 0, XFont {"", 0, false, true});
+
+        // a head turned on its side over a narrow column, the text wrapped
+        sheet->setString(0, 3, "In stock");
+        XStyle turned = head;
+        turned.alignment.rotation = 90;
+        turned.alignment.wrap = true;
+        sheet->setStyle(0, 3, turned);
+        sheet->setColumnWidth(3, 4);
+        sheet->setRowHeight(0, 48);
         if (!tree.saveToFile(name)) {
             std::cout << "cannot save: " << tree.error() << std::endl;
             return 1;

@@ -443,3 +443,34 @@ TEST(XlsxTreeTests, a_workbook_is_saved_to_a_file_and_loaded_from_it)
     std::remove("xlsx_saved_narrow.xlsx");
     std::remove("xlsx_saved_wide.xlsx");
 }
+
+namespace {
+
+/// FNV-1a: a number that changes when any byte does.
+uint64_t fingerprint(const std::string &bytes)
+{
+    uint64_t hash = 14695981039346656037ull;
+    for (const char c : bytes) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+    }
+    return hash;
+}
+
+} // namespace
+
+// The bytes of workbooks without formatting, as they were written before formatting came.
+TEST(XlsxTreeTests, a_workbook_without_formatting_is_written_as_the_same_bytes_as_before)
+{
+    const std::string packed = sample().toString();
+    const std::string stored = sample().toString(0);
+    EXPECT_EQ(packed.size(), 3291u);
+    EXPECT_EQ(fingerprint(packed), 6789742072371191948ull);
+    EXPECT_EQ(stored.size(), 6248u);
+    EXPECT_EQ(fingerprint(stored), 10828419046489165474ull);
+
+    XTree plain;
+    plain.addSheet("s");
+    const std::string empty = plain.toString(0);
+    EXPECT_EQ(empty.size(), 4047u);
+    EXPECT_EQ(fingerprint(empty), 12172324470375288492ull);
+}
